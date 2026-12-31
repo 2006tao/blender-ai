@@ -90,6 +90,10 @@ export class Viewport3D {
   private lastFrameTs = performance.now();
   private rafId = 0;
   private nextFrameResolvers: Array<() => void> = [];
+  private resizeObserver: ResizeObserver | null = null;
+  private lastWidth = 0;
+  private lastHeight = 0;
+  private resizePending = false;
 
   constructor(canvas: HTMLCanvasElement, callbacks: ViewportCallbacks) {
     this.canvas = canvas;
@@ -238,6 +242,10 @@ export class Viewport3D {
 
   private bindInputs() {
     window.addEventListener('resize', () => this.resize());
+    if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(this.canvas.parentElement);
+    }
 
     this.canvas.setAttribute('tabindex', '0');
 
@@ -309,11 +317,14 @@ export class Viewport3D {
   public resize() {
     const parent = this.canvas.parentElement;
     if (!parent) return;
-    const w = Math.max(300, parent.clientWidth);
-    const h = Math.max(200, parent.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
+    const w = Math.max(160, Math.floor(parent.clientWidth));
+    const h = Math.max(160, Math.floor(parent.clientHeight));
+    if (w === this.lastWidth && h === this.lastHeight) return;
+    this.lastWidth = w;
+    this.lastHeight = h;
+    // Resize the WebGL drawing buffer in the same RAF that redraws it, so
+    // opening a drawer never presents a newly cleared, undrawn canvas.
+    this.resizePending = true;
     this.markDirty();
   }
 
@@ -390,9 +401,13 @@ export class Viewport3D {
   }
 
   public setMoveGizmoEnabled(enabled: boolean) {
+    const prevAttached = this.transformControls.object;
+    const changed = this.moveGizmoEnabled !== enabled;
     this.moveGizmoEnabled = enabled;
     this.refreshMoveGizmo();
-    this.markDirty();
+    if (changed || this.transformControls.object !== prevAttached) {
+      this.markDirty();
+    }
   }
 
   public isMoveGizmoEnabled(): boolean {
@@ -410,7 +425,13 @@ export class Viewport3D {
   }
 
   private refreshMoveGizmo() {
-    if (this.readOnlyMode || !this.moveGizmoEnabled || this.activeMode !== 'demo' || !this.selectedId) {
+    if (
+      this.readOnlyMode ||
+      !this.moveGizmoEnabled ||
+      this.mode !== 'orbit' ||
+      this.activeMode !== 'demo' ||
+      !this.selectedId
+    ) {
       this.transformControls.detach();
       return;
     }
@@ -805,17 +826,26 @@ export class Viewport3D {
     }
   }
 
-  public projectObjectScreenPoint(objectId: string): { x: number; y: number } | null {
+  public projectObjectScreenPoint(
+    objectId: string,
+    anchor: 'center' | 'gizmo_x' = 'center'
+  ): { x: number; y: number } | null {
     const grp = this.objectGroups.get(objectId);
     if (!grp) return null;
-    const box = new THREE.Box3().setFromObject(grp);
-    if (box.isEmpty()) return null;
-    const center = box.getCenter(new THREE.Vector3());
-    center.project(this.camera);
+    const pt = new THREE.Vector3();
+    if (anchor === 'gizmo_x') {
+      const dist = this.camera.position.distanceTo(grp.position);
+      pt.copy(grp.position).add(new THREE.Vector3(dist * 0.08, 0, 0));
+    } else {
+      const box = new THREE.Box3().setFromObject(grp);
+      if (box.isEmpty()) return null;
+      box.getCenter(pt);
+    }
+    pt.project(this.camera);
     const rect = this.canvas.getBoundingClientRect();
     return {
-      x: rect.left + ((center.x + 1) / 2) * rect.width,
-      y: rect.top + ((-center.y + 1) / 2) * rect.height,
+      x: rect.left + ((pt.x + 1) / 2) * rect.width,
+      y: rect.top + ((-pt.y + 1) / 2) * rect.height,
     };
   }
 
@@ -972,6 +1002,12 @@ export class Viewport3D {
     // On-demand rendering: only render WebGL when scene/camera actually changed!
     if (this.dirty) {
       this.dirty = false;
+      if (this.resizePending) {
+        this.resizePending = false;
+        this.camera.aspect = this.lastWidth / this.lastHeight;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(this.lastWidth, this.lastHeight, false);
+      }
       this.renderer.render(this.scene, this.camera);
       this.renderedFrames++;
       this.fpsFrames++;
@@ -991,6 +1027,8 @@ export class Viewport3D {
   };
 
   public destroy() {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     cancelAnimationFrame(this.rafId);
     this.renderer.dispose();
   }

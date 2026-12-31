@@ -1,5 +1,5 @@
 /**
- * Real Chrome Playwright E2E test & evidence generator for WorldForge v0.1 (M0-M5).
+ * Real Chrome Playwright E2E test & evidence generator for blender-ai (M0-M5 + Iteration 4 UX polish).
  * Drives the exact user entry point (http://127.0.0.1:<port>) with real FastAPI + real Blender 4.5 + real Three.js WebGL.
  */
 import assert from 'node:assert/strict';
@@ -13,9 +13,11 @@ const PORT = Number(process.env.WORLDFORGE_E2E_PORT || 8766);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const EVIDENCE_DIR = path.join(ROOT, 'evidence');
 const DEMO_DIR = path.join(EVIDENCE_DIR, 'demo');
+const UX_DIR = path.join(EVIDENCE_DIR, 'ux-polish');
 const CHROME_PATH = process.env.WORLDFORGE_CHROME || '/usr/bin/google-chrome';
 
 fs.mkdirSync(DEMO_DIR, { recursive: true });
+fs.mkdirSync(UX_DIR, { recursive: true });
 
 function percentile(arr, p) {
   if (!arr.length) return null;
@@ -76,6 +78,7 @@ async function run() {
     consoleErrors: [],
     pageErrors: [],
     milestones: {},
+    uxMetrics: {},
     latency: {},
     screenshots: [],
   };
@@ -116,19 +119,62 @@ async function run() {
     assert.equal(initialState.project.id, 'demo-school');
     assert.equal(initialState.headRevision, 0);
     assert.equal(initialState.objects.every((o) => !o.built), true);
-    const s0 = path.join(DEMO_DIR, '00_initial_layout.png');
-    await page.screenshot({ path: s0 });
-    report.screenshots.push(path.relative(ROOT, s0));
-    report.milestones.M0 = { passed: true, headRevision: 0, objects: initialState.objects.length };
 
-    // Lock a clean, consistent showcase camera framing both teach-a and lib-b
+    // Verify Iteration 4 default layout: timeline, tasks, diagnostics collapsed; generous net canvas
+    const desktopInitialCheck = await page.evaluate(() => {
+      const canvas = document.querySelector('#scene-canvas');
+      const rect = canvas.getBoundingClientRect();
+      const topbar = document.querySelector('#topbar');
+      return {
+        canvasW: Math.round(rect.width),
+        canvasH: Math.round(rect.height),
+        timelineCollapsed: !document.querySelector('#timeline-drawer'),
+        tasksCollapsed: !document.querySelector('#task-fold-body'),
+        diagCollapsed: !document.querySelector('#fold-diag')?.hasAttribute('open'),
+        topbarOverflowX: topbar.scrollWidth - topbar.clientWidth,
+        gizmoDisabledOnUnbuilt: Boolean(document.querySelector('#btn-move-gizmo')?.disabled),
+      };
+    });
+    assert.equal(desktopInitialCheck.timelineCollapsed, true, 'Timeline must be collapsed by default');
+    assert.equal(desktopInitialCheck.tasksCollapsed, true, 'Task details must be collapsed by default');
+    assert.equal(desktopInitialCheck.diagCollapsed, true, 'Diagnostics must be collapsed by default');
+    assert.ok(desktopInitialCheck.canvasW >= 960, `Expected wide net canvas width >= 960, got ${desktopInitialCheck.canvasW}`);
+    assert.ok(desktopInitialCheck.canvasH >= 740, `Expected wide net canvas height >= 740, got ${desktopInitialCheck.canvasH}`);
+    assert.equal(desktopInitialCheck.gizmoDisabledOnUnbuilt, true, 'Move gizmo must be disabled before building is built');
+    report.uxMetrics.desktopInitial = desktopInitialCheck;
+
+    // Lock showcase camera framing both teach-a and lib-b
     await page.evaluate(() => {
       window.__worldforge.setCamera([14, 28, 56], [16, 6, -12]);
     });
     const lockedCamera = await page.evaluate(() => window.__worldforge.getCamera());
 
+    const s0 = path.join(DEMO_DIR, '00_initial_layout.png');
+    const ux0 = path.join(UX_DIR, 'desktop_01_initial_1440x900.png');
+    await page.screenshot({ path: s0 });
+    fs.copyFileSync(s0, ux0);
+    report.screenshots.push(path.relative(ROOT, s0), path.relative(ROOT, ux0));
+
+    // Verify independent desktop panel collapse + ResizeObserver canvas resize without resetting camera
+    await page.click('#btn-drawer-left');
+    await page.click('#btn-drawer-right');
+    await page.waitForTimeout(150);
+    const collapsedCanvas = await page.evaluate(() => {
+      const c = document.querySelector('#scene-canvas');
+      const r = c.getBoundingClientRect();
+      return { rectW: Math.round(r.width), backingW: c.width, cam: window.__worldforge.getCamera().position };
+    });
+    assert.ok(collapsedCanvas.rectW >= 1430, `Canvas should fill width when panels collapsed, got ${collapsedCanvas.rectW}`);
+    assert.equal(collapsedCanvas.backingW, collapsedCanvas.rectW, 'ResizeObserver must update WebGL backing width');
+    assert.deepEqual(collapsedCanvas.cam, lockedCamera.position, 'Panel collapse must not reset camera');
+    await page.click('#btn-drawer-left');
+    await page.click('#btn-drawer-right');
+    await page.waitForTimeout(150);
+
+    report.milestones.M0 = { passed: true, headRevision: 0, objects: initialState.objects.length };
+
     // --- M1: Trigger build with deterministic gate BEFORE lib-b ---
-    // Focus #cmd-input and type a draft WHILE build SSE events are streaming in (Finding #3 regression: NO focus/draft loss!)
+    // Focus #cmd-input and type a draft WHILE build SSE events are streaming in (NO focus/draft loss!)
     await page.click('#cmd-input');
     await page.keyboard.type('草稿：准备东移', { delay: 10 });
 
@@ -154,6 +200,14 @@ async function run() {
       return byId.ground?.built && byId.roads?.built && byId['teach-a']?.built && Boolean(byId['teach-a']?.assetKey) && !byId['lib-b']?.built;
     });
 
+    // Verify pause/resume/cancel controls are reachable while run is active
+    const runBtns = await page.evaluate(() => ({
+      pause: Boolean(document.querySelector('#btn-pause')),
+      resume: Boolean(document.querySelector('#btn-resume')),
+      cancel: Boolean(document.querySelector('#btn-cancel')),
+    }));
+    assert.equal(runBtns.pause && runBtns.resume && runBtns.cancel, true, 'Pause/Resume/Stop controls must be reachable during build');
+
     // Verify input focus AND typed draft survived all SSE updates completely intact!
     const inputCheck = await page.evaluate(() => {
       const inp = document.querySelector('#cmd-input');
@@ -165,7 +219,18 @@ async function run() {
     assert.equal(inputCheck.isFocused, true, 'SSE updates must NOT steal focus from #cmd-input');
     assert.equal(inputCheck.value, '草稿：准备东移三米不失焦', 'SSE updates must NOT wipe draft text in #cmd-input');
 
-    // XSS injection regression via real #cmd-input + real #btn-send click (Finding #3)!
+    // Verify IME composition Enter does NOT prematurely submit or clear draft
+    const imeCheck = await page.evaluate(() => {
+      const inp = document.querySelector('#cmd-input');
+      inp.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      const valDuring = inp.value;
+      inp.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      return { valDuring };
+    });
+    assert.equal(imeCheck.valDuring, '草稿：准备东移三米不失焦', 'Enter during IME composition must not submit');
+
+    // XSS injection regression via real #cmd-input + real #btn-send click!
     await page.fill('#cmd-input', '<img src=x onerror="window.__xssTriggered=1">');
     await page.click('#btn-send');
     await page.waitForTimeout(200);
@@ -176,7 +241,14 @@ async function run() {
     }));
     assert.equal(xssCheck.triggered, false, 'Untrusted input must NEVER execute XSS script');
     assert.equal(xssCheck.badImgs, 0, 'Untrusted input must NEVER inject raw img/onerror HTML');
-    report.milestones.M3_ui_input_and_xss = { passed: true, draftPreservedDuringSse: true, focusPreservedDuringSse: true, xssBlocked: true };
+    await page.fill('#cmd-input', '');
+    report.milestones.M3_ui_input_and_xss = {
+      passed: true,
+      draftPreservedDuringSse: true,
+      focusPreservedDuringSse: true,
+      imeEnterSafe: true,
+      xssBlocked: true,
+    };
     await page.waitForTimeout(250);
     const midState = await page.evaluate(() => window.__worldforge.getState());
     const teachAMid = midState.objects.find((o) => o.id === 'teach-a');
@@ -192,8 +264,10 @@ async function run() {
     assert.equal(pickedId, 'teach-a', 'Clicking teach-a on 3D canvas must pick teach-a');
 
     const s1 = path.join(DEMO_DIR, '01_building_mid_teach_a.png');
+    const ux1 = path.join(UX_DIR, 'desktop_02_building_mid.png');
     await page.screenshot({ path: s1 });
-    report.screenshots.push(path.relative(ROOT, s1));
+    fs.copyFileSync(s1, ux1);
+    report.screenshots.push(path.relative(ROOT, s1), path.relative(ROOT, ux1));
 
     // Verify camera did NOT get hijacked during build!
     const camAfterBuild = await page.evaluate(() => window.__worldforge.getCamera());
@@ -239,8 +313,16 @@ async function run() {
     assert.deepEqual(libObj.state.position, [46, 12, 0]);
     const libAssetBeforeRefine = libObj.assetKey;
 
+    // Verify Library inspector hides corridor lock when library has no corridor config
+    await page.click('[data-select-id="lib-b"]');
+    await page.waitForTimeout(100);
+    const libHasCorridorBtn = await page.evaluate(() => Boolean(document.querySelector('#btn-confirm-corridor')));
+    assert.equal(libHasCorridorBtn, false, 'Library without corridors must not show corridor lock button');
+    await page.click('[data-select-id="teach-a"]');
+    await page.waitForTimeout(100);
+
     // --- M1 resilience check: Block GLB asset download during refine -> verify old visible version stays & error banner appears, then recover! ---
-    const revBeforeRefine = afterLibState.headRevision;
+    const revBeforeRefine = await page.evaluate(() => window.__worldforge.getState().headRevision);
     let blockGlb = true;
     await page.route('**/assets/glb_*.glb', (route) => {
       if (blockGlb) return route.abort('failed');
@@ -256,6 +338,9 @@ async function run() {
     assert.ok(errInfo.err, 'Expected asset load error when GLB route aborted');
     assert.equal(errInfo.drawn, revBeforeRefine, 'Must preserve previous drawn revision on GLB load failure');
     assert.ok(errInfo.head > revBeforeRefine);
+    const uxErr = path.join(UX_DIR, 'desktop_04_asset_error.png');
+    await page.screenshot({ path: uxErr });
+    report.screenshots.push(path.relative(ROOT, uxErr));
 
     // Unblock GLB and click Retry -> recovers cleanly to 12-window GLB!
     blockGlb = false;
@@ -265,6 +350,8 @@ async function run() {
       return !window.__worldforge.getAssetError() && window.__worldforge.getDrawnRevision() === st.headRevision;
     });
     await page.waitForTimeout(200);
+    const recoveredStatus = await page.textContent('#status-line');
+    assert.ok(!recoveredStatus.includes('加载失败'), 'Successful asset recovery must clear stale failure status');
     const refinedState = await page.evaluate(() => window.__worldforge.getState());
     const taRef = refinedState.objects.find((o) => o.id === 'teach-a');
     const lbRef = refinedState.objects.find((o) => o.id === 'lib-b');
@@ -275,15 +362,39 @@ async function run() {
     report.screenshots.push(path.relative(ROOT, s3));
     report.milestones.M1 = { passed: true, teachAAsset: taRef.assetKey, libAsset: lbRef.assetKey, glbFailRecoveryVerified: true };
 
-    // --- M2 History read-only preview (must NOT reset camera!) ---
+    // --- M2 History read-only preview (open collapsed timeline via real user button first!) ---
+    // Turn gizmo on before entering history to verify history read-only detaches gizmo
+    await page.click('#btn-move-gizmo');
+    await waitUntil(page, () => window.__worldforge.getMoveGizmoAttached() === true);
+
+    const framesBeforeHistoryResize = await page.evaluate(() => window.__worldforge.getRenderedFrameCount());
+    await page.click('#btn-toggle-timeline');
+    await page.waitForSelector('[data-rev="0"]');
+    await waitUntil(page, (before) => {
+      const c = document.querySelector('#scene-canvas');
+      const r = c.getBoundingClientRect();
+      return c.width === Math.floor(r.width) && c.height === Math.floor(r.height)
+        && window.__worldforge.getRenderedFrameCount() > before;
+    }, framesBeforeHistoryResize);
+    const uxHistOpen = path.join(UX_DIR, 'desktop_05_history_open.png');
+    await page.screenshot({ path: uxHistOpen });
+    report.screenshots.push(path.relative(ROOT, uxHistOpen));
+
     await page.click('[data-rev="0"]');
     await waitUntil(page, () => window.__worldforge.getHistoryRevision() === 0);
     const histBannerText = await page.textContent('#history-banner');
     assert.ok(histBannerText.includes('正在看 v0'), 'History banner must clearly show viewed vs live revision');
-    const camInHistory = await page.evaluate(() => window.__worldforge.getCamera());
-    assert.deepEqual(camInHistory.position, lockedCamera.position, 'History preview must not reset camera');
+    const histGuards = await page.evaluate(() => ({
+      gizmoAttached: window.__worldforge.getMoveGizmoAttached(),
+      sendDisabled: Boolean(document.querySelector('#btn-send')?.disabled),
+      cam: window.__worldforge.getCamera().position,
+    }));
+    assert.equal(histGuards.gizmoAttached, false, 'History read-only mode must detach move gizmo');
+    assert.equal(histGuards.sendDisabled, true, 'History read-only mode must disable send button');
+    assert.deepEqual(histGuards.cam, lockedCamera.position, 'History preview must not reset camera');
     await page.click('#btn-exit-history');
     await waitUntil(page, () => window.__worldforge.getHistoryRevision() === null);
+    await page.click('#btn-move-gizmo');
 
     // --- M2 Partial Undo: Undo ONLY the move change from intervene ---
     const moveChangeId = refinedState.revisions
@@ -308,6 +419,49 @@ async function run() {
     const s4 = path.join(DEMO_DIR, '04_after_partial_undo.png');
     await page.screenshot({ path: s4 });
     report.screenshots.push(path.relative(ROOT, s4));
+    await page.click('#btn-toggle-timeline'); // collapse timeline again
+
+    // --- UX Gizmo Drag: real mouse drag on red X-axis with live preview + single commit & zero GLB re-export ---
+    await page.click('[data-select-id="teach-a"]');
+    await page.click('#btn-move-gizmo');
+    await waitUntil(page, () => window.__worldforge.getMoveGizmoAttached() === true);
+    await page.waitForTimeout(150);
+    const uxGizmo = path.join(UX_DIR, 'desktop_03_selected_gizmo.png');
+    await page.screenshot({ path: uxGizmo });
+    report.screenshots.push(path.relative(ROOT, uxGizmo));
+
+    const beforeDragState = await page.evaluate(() => window.__worldforge.getState());
+    const taBeforeDrag = beforeDragState.objects.find((o) => o.id === 'teach-a');
+    const gizmoPt = await page.evaluate(() => window.__worldforge.projectObjectScreenPoint('teach-a', 'gizmo_x'));
+    assert.ok(gizmoPt, 'Expected gizmo_x projected point');
+    await page.mouse.move(gizmoPt.x, gizmoPt.y);
+    await page.mouse.down();
+    await page.mouse.move(gizmoPt.x + 48, gizmoPt.y, { steps: 6 });
+    const previewHint = await page.textContent('#stage-hud-bottom');
+    await page.mouse.up();
+    await waitUntil(page, (prevRev) => {
+      const st = window.__worldforge.getState();
+      return (
+        st &&
+        st.headRevision === prevRev + 1 &&
+        st.revisions.some((r) => r.revision === prevRev + 1) &&
+        window.__worldforge.getDrawnRevision() === st.headRevision
+      );
+    }, beforeDragState.headRevision);
+    const afterDragState = await page.evaluate(() => window.__worldforge.getState());
+    const taAfterDrag = afterDragState.objects.find((o) => o.id === 'teach-a');
+    const lbAfterDrag = afterDragState.objects.find((o) => o.id === 'lib-b');
+    assert.ok(previewHint.includes('松开提交'), `Expected live drag preview hint, got: ${previewHint}`);
+    assert.ok(taAfterDrag.state.position[0] > taBeforeDrag.state.position[0], 'Dragging red X axis must move teach-a east');
+    assert.equal(taAfterDrag.assetKey, taBeforeDrag.assetKey, 'Pure move must not re-export teach-a GLB');
+    assert.equal(lbAfterDrag.assetKey, libAssetBeforeRefine, 'Pure move must not re-export lib-b GLB');
+    report.milestones.UX_gizmo_drag = {
+      passed: true,
+      previewHint,
+      beforePos: taBeforeDrag.state.position,
+      afterPos: taAfterDrag.state.position,
+    };
+    await page.click('#btn-move-gizmo');
 
     // --- M4 Visual Crop & Before/After Compare modal ---
     await page.click('#btn-open-crop');
@@ -318,8 +472,10 @@ async function run() {
     report.screenshots.push(path.relative(ROOT, s5));
     await page.click('#btn-close-compare');
 
-    // Real UI check for Finding #2: toggle #chk-include-vis, click #qa-resume -> uploads real PNG crop+minimap, external bytes remain 0 by default
+    // Real UI check: toggle #chk-include-vis -> verify inline privacy note & local capture only
     await page.check('#chk-include-vis');
+    const visNoteText = await page.textContent('#vis-privacy-note');
+    assert.ok(visNoteText.includes('仅保存在本机'), `Expected local-only privacy hint, got: ${visNoteText}`);
     await page.click('#qa-resume');
     await page.waitForTimeout(300);
     const visPreview = await page.evaluate(async () => {
@@ -331,6 +487,7 @@ async function run() {
     await page.uncheck('#chk-include-vis');
     report.milestones.M4_real_ui_visual_capture = {
       passed: true,
+      privacyHintText: visNoteText,
       capturedImagePixels: visPreview.capturedImagePixels,
       externalImageBytesAttachedByDefault: visPreview.externalImageBytesAttached,
     };
@@ -344,18 +501,16 @@ async function run() {
     const afterReload = await page.evaluate(() => window.__worldforge.getState());
     assert.equal(afterReload.objects.filter((o) => o.kind === 'building').length, 2, 'Reconnect must not duplicate buildings');
 
-    // --- On-demand rendering idle verification & Browser same-clock latency benchmark (Finding #4) ---
+    // --- On-demand rendering idle verification & Browser same-clock latency benchmark ---
     await page.evaluate(() => {
       window.__worldforge.setCamera([14, 28, 56], [16, 6, -12]);
     });
     await page.waitForTimeout(450);
-    // Verify idle on-demand rendering produces ZERO wasted renders when scene & camera are still
     const idleBefore = await page.evaluate(() => window.__worldforge.getRenderedFrameCount());
     await page.waitForTimeout(450);
     const idleAfter = await page.evaluate(() => window.__worldforge.getRenderedFrameCount());
     const idleRenderedDelta = idleAfter - idleBefore;
 
-    // Warm-up 3 moves via real UI button / command path
     for (let i = 0; i < 3; i++) {
       const dx = i % 2 === 0 ? 0.5 : -0.5;
       const prevRev = await page.evaluate(() => window.__worldforge.getState().headRevision);
@@ -369,7 +524,6 @@ async function run() {
         prevRev
       );
     }
-    // Wait for debounced full-state refresh to settle before starting clean 20-move measurement
     await page.waitForTimeout(300);
     await page.evaluate(() => window.__worldforge.clearLatencySamples());
     const framesAtStart = await page.evaluate(() => window.__worldforge.getRenderedFrameCount());
@@ -410,18 +564,110 @@ async function run() {
     };
     report.milestones.M2 = { passed: true, partialUndoVerified: true, historyCameraUnchanged: true, reconnectNoDup: true };
 
-    // --- M5: Xiangyang No. 4 Read-Only Campus Compatibility in real Three.js + Draco ---
+    // --- Narrow Viewport 768x700 UX verification ---
+    await page.setViewportSize({ width: 768, height: 700 });
+    await page.waitForTimeout(250);
+    await page.evaluate(() => {
+      window.__worldforge.setCamera([14, 28, 56], [16, 6, -12]);
+    });
+    await page.waitForTimeout(200);
+    const narrowCheck = await page.evaluate(() => {
+      const c = document.querySelector('#scene-canvas');
+      const r = c.getBoundingClientRect();
+      const topbar = document.querySelector('#topbar');
+      return {
+        canvasW: Math.round(r.width),
+        canvasH: Math.round(r.height),
+        topbarScrollW: topbar.scrollWidth,
+        topbarClientW: topbar.clientWidth,
+        docOverflowX: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.ok(narrowCheck.canvasW >= 768, `Expected narrow net canvas width >= 768, got ${narrowCheck.canvasW}`);
+    assert.ok(narrowCheck.canvasH >= 540, `Expected narrow net canvas height >= 540, got ${narrowCheck.canvasH}`);
+    assert.ok(
+      narrowCheck.topbarScrollW <= narrowCheck.topbarClientW + 2,
+      `Topbar must not horizontally overflow at 768px (${narrowCheck.topbarScrollW} > ${narrowCheck.topbarClientW})`
+    );
+    report.uxMetrics.narrow768 = narrowCheck;
+    const uxN1 = path.join(UX_DIR, 'narrow_01_canvas_768x700.png');
+    await page.screenshot({ path: uxN1 });
+    report.screenshots.push(path.relative(ROOT, uxN1));
+
+    // Open right props drawer -> screenshot -> switch to left drawer (mutual exclusion) -> Esc closes
+    await page.click('#btn-drawer-right');
+    await page.waitForTimeout(150);
+    const rightOpen = await page.evaluate(() => document.querySelector('#workbench').classList.contains('drawer-right-open'));
+    assert.equal(rightOpen, true, 'Right drawer must open on 768x700');
+    const uxN2 = path.join(UX_DIR, 'narrow_02_props_drawer.png');
+    await page.screenshot({ path: uxN2 });
+    report.screenshots.push(path.relative(ROOT, uxN2));
+
+    await page.click('#btn-drawer-left');
+    await page.waitForTimeout(100);
+    const mutualCheck = await page.evaluate(() => {
+      const wb = document.querySelector('#workbench');
+      return {
+        left: wb.classList.contains('drawer-left-open'),
+        right: wb.classList.contains('drawer-right-open'),
+      };
+    });
+    assert.equal(mutualCheck.left, true);
+    assert.equal(mutualCheck.right, false, 'Left and right drawers must be mutually exclusive');
+
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    const escClosed = await page.evaluate(() => !document.querySelector('#workbench').classList.contains('drawer-left-open'));
+    assert.equal(escClosed, true, 'Escape must close active drawer');
+
+    // Expand timeline on 768x700 and verify horizontal rev-strip does NOT widen page beyond 768px
+    await page.click('#btn-toggle-timeline');
+    await page.waitForSelector('#timeline-drawer');
+    await page.waitForTimeout(200);
+    const narrowTimelineCheck = await page.evaluate(() => {
+      const btn = document.querySelector('#btn-toggle-timeline').getBoundingClientRect();
+      return {
+        docScrollW: document.documentElement.scrollWidth,
+        toggleBtnRight: Math.round(btn.right),
+      };
+    });
+    assert.ok(narrowTimelineCheck.docScrollW <= 768, `Timeline expansion must not widen 768px layout, got ${narrowTimelineCheck.docScrollW}`);
+    assert.ok(narrowTimelineCheck.toggleBtnRight <= 768, `Timeline toggle button must stay inside 768px viewport, got right=${narrowTimelineCheck.toggleBtnRight}`);
+    const uxN3 = path.join(UX_DIR, 'narrow_03_history_open.png');
+    await page.screenshot({ path: uxN3 });
+    report.screenshots.push(path.relative(ROOT, uxN3));
+    await page.click('#btn-toggle-timeline');
+    report.milestones.UX_narrow_768x700 = { passed: true, ...narrowCheck, ...narrowTimelineCheck };
+
+    // --- M5: Xiangyang No. 4 Read-Only Campus Compatibility (768x700 + 1440x900) ---
     await page.evaluate(() => window.__worldforge.switchToXiangyang());
     await waitUntil(page, () => {
       const idx = window.__worldforge.getXiangyangIndex();
       return idx && idx.available && idx.totalCampusBuildings === 46;
     }, undefined, 45000);
-    // Wait for GLB load
     await page.waitForTimeout(1500);
 
-    // Select Mingde Building (A5) = 1124148387
+    // Verify zero edit entry points in Xiangyang read-only view
+    const xyGuards = await page.evaluate(() => ({
+      cmdVisible: getComputedStyle(document.querySelector('#command-bar-persistent')).display !== 'none',
+      hasSendBtnInView: getComputedStyle(document.querySelector('#command-bar-persistent')).display !== 'none',
+      hasMoveGizmo: Boolean(document.querySelector('#btn-move-gizmo')),
+    }));
+    assert.equal(xyGuards.cmdVisible, false, 'Xiangyang read-only must hide command bar');
+    assert.equal(xyGuards.hasMoveGizmo, false, 'Xiangyang read-only must hide move gizmo');
+
+    // Select Mingde Building (A5) = 1124148387 on 768x700 and open right drawer for narrow QA
     await page.evaluate(() => window.__worldforge.focusXiangyangBuilding('1124148387'));
     await waitUntil(page, () => window.__worldforge.getXiangyangSelected()?.building?.id === '1124148387');
+    await page.click('#btn-drawer-right');
+    await page.waitForTimeout(300);
+    const uxN4 = path.join(UX_DIR, 'narrow_04_xiangyang_readonly.png');
+    await page.screenshot({ path: uxN4 });
+    report.screenshots.push(path.relative(ROOT, uxN4));
+    await page.keyboard.press('Escape');
+
+    // Restore 1440x900 for M5 desktop screenshots (A5 + A4)
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(400);
     const a5Sel = await page.evaluate(() => window.__worldforge.getXiangyangSelected());
     assert.equal(a5Sel.building.name, '明德楼（A5）');

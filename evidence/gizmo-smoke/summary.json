@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "before": [
+    0,
+    12,
+    0
+  ],
+  "after": [
+    7.5,
+    12,
+    0
+  ],
+  "revision": 3,
+  "dragPassed": true,
+  "historyReadOnly": true,
+  "narrowDrawer": true
+}

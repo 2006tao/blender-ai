@@ -1,0 +1,109 @@
+{
+  "scope": "real DeepSeek + actual browser + Blender; synthetic scene only; no A/B",
+  "started": "2026-12-31T00:08:34.985Z",
+  "before": {
+    "revision": 2,
+    "teachAsset": "glb_teach-a_f7ecb1646c242983.glb",
+    "libraryAsset": "glb_lib-b_41d135eb92db9cb6.glb",
+    "windows": 10,
+    "locked": true
+  },
+  "acceptance": {
+    "ok": true,
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "runId": "real_38a2c8d9",
+    "contextSummary": {
+      "strategy": "on_demand",
+      "promptBytes": 2364,
+      "actualImagePixels": 0,
+      "externalImageBytesAttached": false,
+      "attachedImageCount": 0,
+      "sources": [
+        "project:demo-school@v2",
+        "object:teach-a@ver1",
+        "facts:active(3)"
+      ]
+    }
+  },
+  "finalStatus": "completed",
+  "runStage": {
+    "stage": "completed",
+    "label": "模型任务已完成",
+    "detail": "已完成。\n\n**实际修改结果**\n- 修改前（inspect 确认）：教学楼 A（teach-a）南墙 `ta-s` 每层 10 扇窗，共 5 层。\n- 修改后：南墙 `ta-s` 每层 11 扇窗，其余配置未动。\n- 版本：revision 2 → **revision 3**（变更 chg_18a352070c，操作 set_windows）。\n- 资产已重建：`glb_teach-a_2f556c5076f21a5a.glb`（原为 `glb_teach-a_f7ecb1646c242983.glb`）。\n\n**已确认未变的事实**\n- 北墙走廊 `corridors.ta-n = open`（用户锁定字段，未触碰）。\n- 位置 [0, 12, 0]、尺寸 36×12×18 m、5 层、南墙入口居中（entryWorldEnu [0, 6, 0]）均保持不变。\n- 邻接建筑图书馆 lib-b 距离 46 m，未受影响。\n\n已生成同机位前后对比图（ref_teach-a_8f33c8f342be.png）供核对。",
+    "updatedAt": 1798675723.724508
+  },
+  "tasks": [
+    {
+      "title": "模型工具 inspect",
+      "status": "committed",
+      "targetId": "teach-a",
+      "op": {
+        "tool": "inspect",
+        "args": {
+          "target": "teach-a",
+          "includeNeighbors": true
+        }
+      },
+      "error": null
+    },
+    {
+      "title": "模型工具 apply",
+      "status": "committed",
+      "targetId": "teach-a",
+      "op": {
+        "tool": "apply",
+        "args": {
+          "ops": [
+            {
+              "op": "set_windows",
+              "target": "teach-a",
+              "wall": "ta-s",
+              "perFloor": 11
+            }
+          ],
+          "reason": "按用户要求将教学楼 A 南侧（ta-s）每层窗户数由 10 改为 11，其余字段保持不变"
+        }
+      },
+      "error": null
+    },
+    {
+      "title": "模型工具 view",
+      "status": "committed",
+      "targetId": "teach-a",
+      "op": {
+        "tool": "view",
+        "args": {
+          "target": "teach-a",
+          "mode": "compare",
+          "includeReference": true
+        }
+      },
+      "error": null
+    }
+  ],
+  "after": {
+    "revision": 3,
+    "teachAsset": "glb_teach-a_2f556c5076f21a5a.glb",
+    "libraryAsset": "glb_lib-b_41d135eb92db9cb6.glb",
+    "windows": 11,
+    "locked": true
+  },
+  "usage": {
+    "requestCount": 4,
+    "hasRealMetrics": true,
+    "realInputTokens": 10458,
+    "realOutputTokens": 542,
+    "realCachedTokens": 7296,
+    "realImageTokens": null,
+    "realTotalTokens": 11000,
+    "modelWaitMsTotal": 3800.45,
+    "proxyPromptBytesTotal": 7212
+  },
+  "pageErrors": [],
+  "drawnRevision": 3,
+  "newRenderFrames": 7,
+  "statusText": "运行结束（completed）：已完成。\n\n**实际修改结果**\n- 修改前（inspect 确认）：教学楼 A（teach-a）南墙 `ta-s` 每层 10 扇窗，共 5 层。\n- 修改后：南墙 `ta-s` 每层 11 扇窗，其余配置未动。\n- 版本：revision 2 → **revision 3**（变更 chg_18a352070c，操作 set_windows）。\n- 资产已重建：`glb_teach-a_2f556c5076f21a5a.glb`（原为 `glb_teach-a_f7ecb1646c242983.glb`）。\n\n**已确认未变的事实**\n- 北墙走廊 `corridors.ta-n = open`（用户锁定字段，未触碰）。\n- 位置 [0, 12, 0]、尺寸 36×12×18 m、5 层、南墙入口居中（entryWorldEnu [0, 6, 0]）均保持不变。\n- 邻接建筑图书馆 lib-b 距离 46 m，未受影响。\n\n已生成同机位前后对比图（ref_teach-a_8f33c8f342be.png）供核对。",
+  "passed": true,
+  "finished": "2026-12-31T00:08:44.136Z"
+}

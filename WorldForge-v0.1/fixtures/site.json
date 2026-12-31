@@ -1,0 +1,14 @@
+{
+  "id":"demo-school","name":"示例校园","provenance":"synthetic","coordinates":"local ENU, meters",
+  "ground":{"size":[140,110],"position":[0,0,0]},
+  "roads":[{"id":"walk-a","points":[[0,-50,0],[0,-8,0],[46,-8,0]],"width":4}],
+  "buildings":[
+    {"id":"teach-a","name":"教学楼 A","position":[0,12,0],"size":[36,12,18],"floors":5,
+     "walls":[{"id":"ta-n","side":"north"},{"id":"ta-e","side":"east"},{"id":"ta-s","side":"south"},{"id":"ta-w","side":"west"}],
+     "windows":{"ta-s":10},"corridors":{"ta-n":"open"},"entry":{"wall":"ta-s","offsetFromMidpoint":0}},
+    {"id":"lib-b","name":"图书馆","position":[46,12,0],"size":[20,16,12],"floors":3,
+     "walls":[{"id":"lb-n","side":"north"},{"id":"lb-e","side":"east"},{"id":"lb-s","side":"south"},{"id":"lb-w","side":"west"}],
+     "windows":{"lb-s":5},"entry":{"wall":"lb-s","offsetFromMidpoint":0}}
+  ],
+  "notes":["size = east width, north depth, height","position = bottom center","Layout only. Start with no built geometry.","An open corridor has a deck and rail, with no enclosing glass wall."]
+}

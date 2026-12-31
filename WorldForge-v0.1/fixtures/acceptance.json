@@ -1,0 +1,46 @@
+{
+  "site":"demo-school",
+  "description":"模型仅接收当前用户指令和运行时可见的场景信息。replay、expect、race 与 negative 只供测试驱动。",
+  "build":{
+    "text":"帮我造一个我的学校。按示例布局先造地面和路，再造教学楼 A，最后做图书馆。",
+    "replay":[
+      {"op":"build_site_layer","layer":"ground"},
+      {"op":"build_site_layer","layer":"roads"},
+      {"op":"build_building","target":"teach-a"},
+      {"op":"build_building","target":"lib-b"}
+    ],
+    "expect":{"layers":2,"buildings":2,"visibleBeforeCompletion":"teach-a"}
+  },
+  "intervene":{
+    "trigger":"教学楼已显示，图书馆尚未提交。通过测试驱动暂时阻塞后续工具响应。",
+    "selected":"teach-a",
+    "text":"把这栋楼往东移三米，北侧走廊保持开放。",
+    "replay":[{"op":"move","target":"teach-a","delta":[3,0,0]},{"op":"set_corridor","target":"teach-a","wall":"ta-n","value":"open"}],
+    "userConfirm":{"target":"teach-a","field":"corridors.ta-n","value":"open"},
+    "expect":{"position":[3,12,0],"entry":[3,6,0],"libraryPositionAfterBuild":[46,12,0],"cameraUnchanged":true}
+  },
+  "refine":{
+    "selected":"teach-a",
+    "text":"只把南侧每层窗户改成十二扇。",
+    "replay":[{"op":"set_windows","target":"teach-a","wall":"ta-s","perFloor":12}],
+    "expect":{"windowsPerFloor":12,"floors":5,"corridor":"open","libraryAssetUnchanged":true}
+  },
+  "undo":{
+    "action":"时间轴撤销 intervene 中的 move，保留后续图书馆、窗格和人工确认。",
+    "expect":{"position":[0,12,0],"entry":[0,6,0],"hasLibrary":true,"windowsPerFloor":12,"lockedOpen":true}
+  },
+  "resume":{
+    "text":"我上次确认的走廊是什么状态？哪面墙改过窗户？",
+    "expectedFacts":["教学楼 A 北侧外廊开放且已确认","南侧每层 12 扇窗"],
+    "expectNoMutation":true
+  },
+  "negative":[
+    {"name":"锁定后申请封闭","replay":[{"op":"set_corridor","target":"teach-a","wall":"ta-n","value":"closed"}],"expect":"拒绝并指出已锁字段，不产生场景变更"},
+    {"name":"无效窗数","replay":[{"op":"set_windows","target":"teach-a","wall":"ta-s","perFloor":0}],"expect":"拒绝并返回合法整数范围"},
+    {"name":"重复投递同一移动请求 ID","expect":"仅生效一次，东移总量 3 米"},
+    {"name":"重复显示名且无选中","expect":"展示候选，没有编辑"},
+    {"name":"暂停后候选到达","expect":"继续前不提交，恢复后按版本重新验证"},
+    {"name":"取消后候选到达","expect":"候选失效，保留已提交场景"}
+  ],
+  "race":"独立测试分支中，先发旧版本的窗格调整，在其导出中插入同楼的新指令并作废旧候选。旧文件最后到达，画面、场景版本和时间轴均无覆盖。"
+}

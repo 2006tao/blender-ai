@@ -1,0 +1,36 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+web/node_modules/
+web/dist/
+data/
+.env
+*.log
+
+# Local runtime/developer state and generated output
+.env.*
+!.env.example
+*.egg-info/
+.supervision/
+web/public/draco/
+*.sqlite*
+*.db
+*.glb
+*.blend
+*.blend1
+# Runtime traces/artifacts; retain only the selected synthetic verification evidence.
+evidence/*
+!evidence/blender-ai-第三轮独立验收.md
+!evidence/blender-ai-DeepSeek真实改窗.png
+!evidence/blender-ai-画布拖动建筑.png
+!evidence/e2e_summary_blender_ai_independent.json
+!evidence/online-smoke/
+evidence/online-smoke/*
+!evidence/online-smoke/summary.json
+!evidence/online-smoke/before.png
+!evidence/online-smoke/after.png
+!evidence/gizmo-smoke/
+evidence/gizmo-smoke/*
+!evidence/gizmo-smoke/summary.json

@@ -1,0 +1,104 @@
+{
+  "startedAt": "2026-12-31T00:09:50.476Z",
+  "baseUrl": "http://127.0.0.1:8766",
+  "health": {
+    "ok": true,
+    "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.43",
+    "python": "3.12.14",
+    "blender": "/home/tmz/.local/blender/blender",
+    "model": {
+      "configured": false,
+      "status": "unconfigured",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "endpoint": "https://api.deepseek.com/chat/completions",
+      "visionSupported": false,
+      "syntheticTextOnly": true,
+      "maxOutputTokens": 512,
+      "maxCallsPerRun": 4,
+      "timeoutSec": 30,
+      "defaultMode": "replay",
+      "reason": "未配置 WORLDFORGE_DEEPSEEK_API_KEY（请由用户隔离配置已授权密钥，开发态登录态不作运行时凭据）"
+    },
+    "xiangyang": {
+      "available": true,
+      "readOnly": true,
+      "commit": "3c2ded6bea853f4f35ac533ff7383d3efe839688",
+      "hasTeleports": true,
+      "glbBytes": 21487704
+    },
+    "webBuilt": true
+  },
+  "consoleErrors": [
+    "Failed to load resource: net::ERR_FAILED"
+  ],
+  "pageErrors": [],
+  "milestones": {
+    "M0": {
+      "passed": true,
+      "headRevision": 0,
+      "objects": 4
+    },
+    "M3_ui_input_and_xss": {
+      "passed": true,
+      "draftPreservedDuringSse": true,
+      "focusPreservedDuringSse": true,
+      "xssBlocked": true
+    },
+    "M1": {
+      "passed": true,
+      "teachAAsset": "glb_teach-a_948224460da003ae.glb",
+      "libAsset": "glb_lib-b_41d135eb92db9cb6.glb",
+      "glbFailRecoveryVerified": true
+    },
+    "M4_real_ui_visual_capture": {
+      "passed": true,
+      "capturedImagePixels": 182784,
+      "externalImageBytesAttachedByDefault": false
+    },
+    "M2": {
+      "passed": true,
+      "partialUndoVerified": true,
+      "historyCameraUnchanged": true,
+      "reconnectNoDup": true
+    },
+    "M5_xiangyang": {
+      "passed": true,
+      "commit": "3c2ded6bea853f4f35ac533ff7383d3efe839688",
+      "totalCampusBuildings": 46,
+      "mappedCount": 36,
+      "unmappedCount": 10,
+      "ambiguousCount": 0,
+      "a5Matched": [
+        "Campus_1124148387_明德楼（A5）"
+      ],
+      "a4Matched": [
+        "Campus_789741119_至美楼（A4）"
+      ]
+    }
+  },
+  "latency": {
+    "samples": 20,
+    "softwareWebGL": true,
+    "viewport": "1440x900",
+    "onDemandRendering": true,
+    "idleRenderedFramesIn450ms": 0,
+    "realRenderedFramesFor20Moves": 39,
+    "ackMedianMs": 161.5,
+    "ackP95Ms": 180.3,
+    "ackTarget300MsMet": true,
+    "renderMedianMs": 76.5,
+    "renderP95Ms": 109.8,
+    "renderTarget200MsMet": true
+  },
+  "screenshots": [
+    "evidence/demo/00_initial_layout.png",
+    "evidence/demo/01_building_mid_teach_a.png",
+    "evidence/demo/02_after_intervene_locked.png",
+    "evidence/demo/03_after_refine_12win.png",
+    "evidence/demo/04_after_partial_undo.png",
+    "evidence/demo/05_compare_crop_modal.png",
+    "evidence/demo/06_xiangyang_a5_mingde.png",
+    "evidence/demo/07_xiangyang_a4_zhimei.png"
+  ]
+}

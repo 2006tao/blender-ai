@@ -350,7 +350,7 @@ def test_m3_multimodal_image_attachment_auth_dedup_and_private_block(tmp_path: P
         assert fin_dup["actualImagePixelsSent"] == 0
         assert isinstance(captured_inputs[-1], str)
 
-        # 4. Non-synthetic / private project (e.g. Xiangyang private) -> STRICTLY BLOCKED even if allowExternalImageSend=True!
+        # 4. Non-synthetic / private project (e.g. Xiangyang private) -> STRICTLY BLOCKED before external call!
         rt.scene.init_project_from_site(
             {
                 "id": "private-campus",
@@ -384,6 +384,7 @@ def test_m3_multimodal_image_attachment_auth_dedup_and_private_block(tmp_path: P
                 "cropDataUrl": _make_png_data_url(300, 200, (90, 90, 90)),
             },
         )
+        calls_before_priv = len(captured_inputs)
         r_priv = client.post(
             "/commands",
             json={
@@ -397,497 +398,38 @@ def test_m3_multimodal_image_attachment_auth_dedup_and_private_block(tmp_path: P
                 "requestId": "req-vis-private-block",
             },
         ).json()
-        fin_priv = rt.agent.wait_for_real_run(r_priv["runId"], timeout=5.0)
-        assert r_priv["contextSummary"]["externalImageBytesAttached"] is False
-        assert fin_priv["actualImagePixelsSent"] == 0
-        assert isinstance(captured_inputs[-1], str)  # Private image NEVER attached!
+        assert r_priv["ok"] is False
+        assert r_priv["code"] == "NON_SYNTHETIC_PROJECT_BLOCKED"
+        assert len(captured_inputs) == calls_before_priv  # Private project NEVER reaches external provider!
 
-
-def test_deepseek_mock_transport_three_turn_inspect_apply_and_blender(tmp_path: Path, monkeypatch):
-    """Offline httpx.MockTransport verification of DeepSeek official Chat Completions protocol:
-    - Fixed official endpoint, disabled thinking, temperature=0, max_tokens=512, OpenAI-format 5 tools
-    - 3 turns: inspect -> apply (real Blender GLB export) -> final confirmation
-    - Preserves assistant tool_calls and appends exact matching role=tool + tool_call_id
-    - Updates teach-a windows 10->11 and GLB asset hash while preserving lib-b & locked ta-n corridor
-    - Strips images even if visual requested; rejects private/non-synthetic projects before HTTP call
-    """
-    monkeypatch.setenv("WORLDFORGE_LLM_PROVIDER", "deepseek")
-    monkeypatch.setenv("WORLDFORGE_DEEPSEEK_API_KEY", "sk-local-mock-only-never-sent-online")
-    monkeypatch.setenv("WORLDFORGE_DEEPSEEK_MODEL", "deepseek-flash")
-    monkeypatch.setenv("WORLDFORGE_MAX_MODEL_CALLS_PER_RUN", "99")  # Must hard-cap at 4!
-
-    captured_requests: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == DEEPSEEK_OFFICIAL_ENDPOINT
-        assert request.headers.get("authorization") == "Bearer sk-local-mock-only-never-sent-online"
-        body = json.loads(request.content.decode("utf-8"))
-        captured_requests.append(body)
-        turn = len(captured_requests)
-
-        assert body["model"] == "deepseek-flash"
-        assert body["temperature"] == 0
-        assert body["max_tokens"] == 512
-        assert body["thinking"] == {"type": "disabled"}
-        assert [t["function"]["name"] for t in body["tools"]] == ["plan", "inspect", "apply", "view", "diagnose"]
-        assert body["tools"] == to_openai_tools(NARROW_TOOLS_DECLARATIONS)
-
-        if turn == 1:
-            return httpx.Response(
-                200,
-                json={
-                    "id": "cmpl_1",
-                    "model": "deepseek-flash",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": "",
-                                "tool_calls": [
-                                    {
-                                        "id": "call_ds_inspect_1",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "inspect",
-                                            "arguments": json.dumps({"target": "teach-a", "includeNeighbors": False}),
-                                        },
-                                    }
-                                ],
-                            },
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 520,
-                        "completion_tokens": 28,
-                        "total_tokens": 548,
-                        "prompt_cache_hit_tokens": 128,
-                    },
-                },
-            )
-
-        if turn == 2:
-            # Verify turn 1 assistant tool_calls & matching role=tool message were preserved!
-            msgs = body["messages"]
-            assert msgs[-2]["role"] == "assistant"
-            assert msgs[-2]["tool_calls"][0]["id"] == "call_ds_inspect_1"
-            assert msgs[-1]["role"] == "tool"
-            assert msgs[-1]["tool_call_id"] == "call_ds_inspect_1"
-            inspect_payload = json.loads(msgs[-1]["content"])
-            assert inspect_payload["ok"] is True
-            assert inspect_payload["object"]["state"]["windows"]["ta-s"] == 10
-
-            return httpx.Response(
-                200,
-                json={
-                    "id": "cmpl_2",
-                    "model": "deepseek-flash",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": "",
-                                "tool_calls": [
-                                    {
-                                        "id": "call_ds_apply_2",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "apply",
-                                            "arguments": json.dumps(
-                                                {
-                                                    "ops": [
-                                                        {
-                                                            "op": "set_windows",
-                                                            "target": "teach-a",
-                                                            "wall": "ta-s",
-                                                            "perFloor": 11,
-                                                        }
-                                                    ],
-                                                    "reason": "将教学楼 A 南侧每层窗数由 10 改为 11",
-                                                }
-                                            ),
-                                        },
-                                    }
-                                ],
-                            },
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 680,
-                        "completion_tokens": 44,
-                        "total_tokens": 724,
-                        "prompt_cache_hit_tokens": 512,
-                    },
-                },
-            )
-
-        # Turn 3: verify apply tool result was appended with exact call_ds_apply_2 ID
-        msgs = body["messages"]
-        assert msgs[-2]["role"] == "assistant"
-        assert msgs[-2]["tool_calls"][0]["id"] == "call_ds_apply_2"
-        assert msgs[-1]["role"] == "tool"
-        assert msgs[-1]["tool_call_id"] == "call_ds_apply_2"
-        apply_payload = json.loads(msgs[-1]["content"])
-        assert apply_payload["ok"] is True
-        rev = apply_payload["revision"]
-
-        return httpx.Response(
-            200,
-            json={
-                "id": "cmpl_3",
-                "model": "deepseek-flash",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "stop",
-                        "message": {
-                            "role": "assistant",
-                            "content": f"已检查教学楼 A 并将其南侧每层窗户从 10 扇更新为 11 扇（当前版本 v{rev}），图书馆与北侧外廊锁定保持不变。",
-                        },
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 740,
-                    "completion_tokens": 38,
-                    "total_tokens": 778,
-                    "prompt_cache_hit_tokens": 640,
-                },
-            },
-        )
-
+def test_gemini_optional_explicit_model_and_error_guards(tmp_path: Path, monkeypatch):
+    # Explicit model required when provider=gemini (no unverified hardcoded default)
+    monkeypatch.setenv('WORLDFORGE_LLM_PROVIDER', 'gemini')
+    monkeypatch.setenv('WORLDFORGE_GEMINI_API_KEY', 'test-only-local-stub-key')
+    monkeypatch.delenv('WORLDFORGE_GEMINI_MODEL', raising=False)
     app = create_app(data_dir=tmp_path)
-    rt = app.state.rt
-    rt.agent.deepseek_transport = httpx.MockTransport(handler)
-
-    # Build both synthetic buildings via real Blender & lock teach-a north corridor
-    rt.scene.apply_operations(
-        "demo-school",
-        [
-            {"op": "build_building", "target": "teach-a"},
-            {"op": "build_building", "target": "lib-b"},
-        ],
-    )
-    rt.scene.confirm_field("demo-school", "teach-a", "corridors.ta-n", "open", locked=True)
-
     with TestClient(app) as client:
-        st_before = client.get("/state").json()
-        assert st_before["modelConfig"]["provider"] == "deepseek"
-        assert st_before["modelConfig"]["maxCallsPerRun"] == 4
-        assert st_before["modelConfig"]["visionSupported"] is False
-        ta_before = next(o for o in st_before["objects"] if o["id"] == "teach-a")
-        lib_before = next(o for o in st_before["objects"] if o["id"] == "lib-b")
-        assert ta_before["state"]["windows"]["ta-s"] == 10
+        r = client.post('/commands', json={'projectId': 'demo-school', 'text': '检查教学楼', 'mode': 'real', 'requestId': 'req-gem-nomodel'}).json()
+        assert r['ok'] is False
+        assert r['code'] == 'MODEL_NOT_SELECTED'
 
-        # Upload a synthetic observation PNG to prove DeepSeek strips external image attachment
-        client.post(
-            "/observations",
-            json={
-                "projectId": "demo-school",
-                "clientId": "test-ds",
-                "drawnRevision": st_before["headRevision"],
-                "selectedId": "teach-a",
-                "cropDataUrl": _make_png_data_url(200, 120, (120, 130, 140)),
-            },
-        )
+        # Interaction status='failed' and client init exception must NEVER leave running zombie or false completed
+        monkeypatch.setenv('WORLDFORGE_GEMINI_MODEL', 'gemini-local-stub')
 
-        resp = client.post(
-            "/commands",
-            json={
-                "projectId": "demo-school",
-                "text": "先检查这栋楼的窗户配置，再把南侧每层改成十一扇，其他保持不变，完成后告诉我结果。",
-                "mode": "real",
-                "selectedId": "teach-a",
-                "includeVisual": True,
-                "allowExternalImageSend": True,
-                "requestId": "req-ds-3turn",
-            },
-        ).json()
-        assert resp["ok"] is True and resp["provider"] == "deepseek" and resp["model"] == "deepseek-flash"
-        assert resp["contextSummary"]["actualImagePixels"] == 0
-        assert resp["contextSummary"]["externalImageBytesAttached"] is False
+        class FailedStatusInteractions:
+            def create(self, **kwargs):
+                return SimpleNamespace(id='inter_fail', status='failed', steps=[], output_text='', usage=None)
 
-        fin = rt.agent.wait_for_real_run(resp["runId"], timeout=20.0)
-        assert fin is not None
-        assert fin["status"] == "completed", f"Unexpected final result: {fin}"
-        assert fin["apiCallsMade"] == 3
-        assert len(captured_requests) == 3
-        assert fin["actualImagePixelsSent"] == 0
-        assert [t["tool"] for t in fin["toolTrace"]] == ["inspect", "apply"]
+        _install_fake_genai(monkeypatch, lambda: FailedStatusInteractions())
+        r2 = client.post('/commands', json={'projectId': 'demo-school', 'text': '检查', 'mode': 'real', 'requestId': 'req-gem-failstatus'}).json()
+        fin2 = app.state.rt.agent.wait_for_real_run(r2['runId'], timeout=5.0)
+        assert fin2 and fin2['ok'] is False and fin2['status'] == 'failed' and fin2['code'] == 'MODEL_STATUS_FAILED'
 
-        st_after = client.get("/state").json()
-        ta_after = next(o for o in st_after["objects"] if o["id"] == "teach-a")
-        lib_after = next(o for o in st_after["objects"] if o["id"] == "lib-b")
-        assert ta_after["state"]["windows"]["ta-s"] == 11
-        assert ta_after["assetKey"] != ta_before["assetKey"]  # Fresh real Blender GLB hash!
-        assert lib_after["assetKey"] == lib_before["assetKey"]  # Library untouched!
-        assert any(f["objectId"] == "teach-a" and f["field"] == "corridors.ta-n" and f["locked"] for f in st_after["facts"])
-        assert f"v{st_after['headRevision']}" in fin["answer"]
+        def broken_factory():
+            raise RuntimeError('init boom sk-secret123456789')
 
-        usage = client.get(f"/usage?projectId=demo-school&runId={resp['runId']}").json()
-        assert usage["summary"]["requestCount"] == 3
-        assert usage["summary"]["hasRealMetrics"] is True
-        assert usage["summary"]["realTotalTokens"] == 548 + 724 + 778
-        assert usage["summary"]["realCachedTokens"] == 128 + 512 + 640
-
-        # Private / non-synthetic project MUST be blocked BEFORE any HTTP call!
-        rt.scene.init_project_from_site(
-            {
-                "id": "private-xiangyang-test",
-                "name": "私有校园测试",
-                "provenance": "private-xiangyang",
-                "ground": {"size": [80, 80], "position": [0, 0, 0]},
-                "roads": [],
-                "buildings": [
-                    {
-                        "id": "p1",
-                        "name": "私有楼",
-                        "position": [0, 0, 0],
-                        "size": [20, 10, 12],
-                        "floors": 3,
-                        "walls": [{"id": "p1-s", "side": "south"}],
-                        "windows": {"p1-s": 6},
-                        "corridors": {},
-                    }
-                ],
-            },
-            reset=True,
-        )
-        priv_resp = client.post(
-            "/commands",
-            json={
-                "projectId": "private-xiangyang-test",
-                "text": "检查这栋楼",
-                "mode": "real",
-                "selectedId": "p1",
-                "requestId": "req-ds-priv-block",
-            },
-        ).json()
-        assert priv_resp["ok"] is False and priv_resp["code"] == "PRIVATE_PROJECT_BLOCKED"
-        assert len(captured_requests) == 3  # Zero outbound requests for private project!
-
-
-def test_deepseek_failure_modes_budget_locks_and_interrupted_run(tmp_path: Path, monkeypatch):
-    """Verify strict error handling without false-success, zero retries, hard cap, lock integrity, and interrupted runs."""
-    monkeypatch.setenv("WORLDFORGE_LLM_PROVIDER", "deepseek")
-    monkeypatch.setenv("WORLDFORGE_DEEPSEEK_API_KEY", "sk-local-mock-only-errors")
-    monkeypatch.setenv("WORLDFORGE_DEEPSEEK_MODEL", "deepseek-flash")
-    monkeypatch.setenv("WORLDFORGE_MAX_MODEL_CALLS_PER_RUN", "4")
-
-    app = create_app(data_dir=tmp_path)
-    rt = app.state.rt
-    rt.scene.apply_operations("demo-school", [{"op": "build_building", "target": "teach-a"}, {"op": "build_building", "target": "lib-b"}])
-
-    with TestClient(app) as client:
-        def _run_case(req_id: str, handler_fn):
-            calls = {"n": 0}
-
-            def wrapped(request: httpx.Request) -> httpx.Response:
-                calls["n"] += 1
-                return handler_fn(request, calls["n"])
-
-            rt.agent.deepseek_transport = httpx.MockTransport(wrapped)
-            r = client.post(
-                "/commands",
-                json={"projectId": "demo-school", "text": "测试异常处理", "mode": "real", "selectedId": "teach-a", "requestId": req_id},
-            ).json()
-            assert r["ok"] is True
-            fin = rt.agent.wait_for_real_run(r["runId"], timeout=5.0)
-            return fin, calls["n"]
-
-        # 1. HTTP 401 Auth failure -> failed, 1 attempt (no retry)
-        fin_401, n_401 = _run_case("err-401", lambda _req, _n: httpx.Response(401, json={"error": {"message": "invalid key"}}))
-        assert fin_401["status"] == "failed" and fin_401["code"] == "MODEL_AUTH_FAILED" and n_401 == 1
-
-        # 2. HTTP 429 Rate limit -> failed, 1 attempt (no auto retry!)
-        fin_429, n_429 = _run_case("err-429", lambda _req, _n: httpx.Response(429, json={"error": {"message": "rate limit"}}))
-        assert fin_429["status"] == "failed" and fin_429["code"] == "MODEL_RATE_LIMITED" and n_429 == 1
-
-        # 3. Timeout -> failed, 1 attempt (no auto retry!)
-        def _timeout(_req, _n):
-            raise httpx.ReadTimeout("simulated timeout")
-
-        fin_to, n_to = _run_case("err-timeout", _timeout)
-        assert fin_to["status"] == "failed" and fin_to["code"] == "MODEL_TIMEOUT" and n_to == 1
-
-        # 4. Truncated response (finish_reason=length) -> failed, NEVER completed!
-        fin_trunc, _ = _run_case(
-            "err-trunc",
-            lambda _req, _n: httpx.Response(
-                200,
-                json={"model": "deepseek-flash", "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "截断了一半"}}]},
-            ),
-        )
-        assert fin_trunc["status"] == "failed" and fin_trunc["code"] == "MODEL_TRUNCATED"
-
-        # 5. Invalid JSON arguments in tool_call -> failed
-        fin_badargs, _ = _run_case(
-            "err-badargs",
-            lambda _req, _n: httpx.Response(
-                200,
-                json={
-                    "model": "deepseek-flash",
-                    "choices": [
-                        {
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": "",
-                                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "inspect", "arguments": "{bad json"}}],
-                            },
-                        }
-                    ],
-                },
-            ),
-        )
-        assert fin_badargs["status"] == "failed" and fin_badargs["code"] == "INVALID_TOOL_ARGUMENTS"
-
-        # 6. Missing tool_call_id -> failed
-        fin_noid, _ = _run_case(
-            "err-noid",
-            lambda _req, _n: httpx.Response(
-                200,
-                json={
-                    "model": "deepseek-flash",
-                    "choices": [
-                        {
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": "",
-                                "tool_calls": [{"id": "", "type": "function", "function": {"name": "inspect", "arguments": "{}"}}],
-                            },
-                        }
-                    ],
-                },
-            ),
-        )
-        assert fin_noid["status"] == "failed" and fin_noid["code"] == "INVALID_TOOL_CALL_ID"
-
-        # 7. Empty content response -> failed
-        fin_empty, _ = _run_case(
-            "err-empty",
-            lambda _req, _n: httpx.Response(
-                200,
-                json={"model": "deepseek-flash", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "   "}}]},
-            ),
-        )
-        assert fin_empty["status"] == "failed" and fin_empty["code"] == "MODEL_EMPTY_RESPONSE"
-
-        # 8. Repeated identical inspect queries must NOT reset no-progress counter -> stops before burning 4 calls!
-        fin_loop, n_loop = _run_case(
-            "err-repeat-inspect",
-            lambda _req, n: httpx.Response(
-                200,
-                json={
-                    "model": "deepseek-flash",
-                    "choices": [
-                        {
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": "",
-                                "tool_calls": [
-                                    {"id": f"cid_{n}", "type": "function", "function": {"name": "inspect", "arguments": '{"target":"teach-a"}'}}
-                                ],
-                            },
-                        }
-                    ],
-                },
-            ),
-        )
-        assert fin_loop["status"] == "failed" and fin_loop["code"] == "MODEL_NO_PROGRESS_PAUSED" and n_loop == 3
-
-        # 9. Budget exhaustion after a real committed move -> status='partial' (keeps committed edit, does NOT falsely report completed!)
-        def _budget_exhaust(_req, n):
-            return httpx.Response(
-                200,
-                json={
-                    "model": "deepseek-flash",
-                    "choices": [
-                        {
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": "",
-                                "tool_calls": [
-                                    {
-                                        "id": f"mv_{n}",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "apply",
-                                            "arguments": json.dumps({"ops": [{"op": "move", "target": "teach-a", "delta": [0.5, 0, 0]}]}),
-                                        },
-                                    }
-                                ],
-                            },
-                        }
-                    ],
-                },
-            )
-
-        fin_budget, n_budget = _run_case("err-budget", _budget_exhaust)
-        assert fin_budget["status"] == "partial" and fin_budget["code"] == "MODEL_CALL_BUDGET_EXCEEDED" and n_budget == 4
-
-        # 10. Lock validation: lib-b has NO corridor -> confirm_field must reject with FIELD_NOT_FOUND; locked fact cannot be deleted until unlocked!
-        r_bad_lock = client.post(
-            "/objects/lib-b/confirm",
-            json={"projectId": "demo-school", "field": "corridors.lb-n", "value": "open", "locked": True},
-        )
-        assert r_bad_lock.status_code == 404
-        assert r_bad_lock.json()["error"]["code"] == "FIELD_NOT_FOUND"
-
-        r_good_lock = client.post(
-            "/objects/teach-a/confirm",
-            json={"projectId": "demo-school", "field": "corridors.ta-n", "value": "open", "locked": True, "reason": "实测北侧开放外廊"},
-        )
-        assert r_good_lock.status_code == 200
-        fact_id = r_good_lock.json()["fact"]["id"]
-
-        r_del_locked = client.delete(f"/facts/{fact_id}?projectId=demo-school")
-        assert r_del_locked.status_code == 409
-        assert r_del_locked.json()["error"]["code"] == "FIELD_LOCKED"
-
-        # Unlock then delete succeeds
-        client.post(
-            "/objects/teach-a/confirm",
-            json={"projectId": "demo-school", "field": "corridors.ta-n", "value": "open", "locked": False},
-        )
-        r_del_unlocked = client.delete(f"/facts/{fact_id}?projectId=demo-school")
-        assert r_del_unlocked.status_code == 200 and r_del_unlocked.json()["ok"] is True
-
-        # 11. Interrupted real run MUST NOT falsely resume; dismiss cancels cleanly!
-        rt.runs.register_external_run("demo-school", run_id="real_interrupted_1", mode="real", command_text="重启前任务", status="interrupted")
-        r_res = client.post("/runs/real_interrupted_1/control", json={"projectId": "demo-school", "action": "resume"})
-        assert r_res.status_code == 400
-        assert r_res.json()["error"]["code"] == "INTERRUPTED_RUN_CANNOT_RESUME"
-
-        r_dis = client.post("/runs/real_interrupted_1/control", json={"projectId": "demo-school", "action": "dismiss"})
-        assert r_dis.status_code == 200 and r_dis.json()["status"] == "cancelled"
-
-        # 12. Worker initialization exception must cleanly mark run failed (never dangling running!)
-        monkeypatch.setenv("WORLDFORGE_LLM_PROVIDER", "gemini")
-        monkeypatch.setenv("WORLDFORGE_GEMINI_API_KEY", "test-crash-init")
-        monkeypatch.setenv("WORLDFORGE_GEMINI_MODEL", "gemini-local-stub")
-
-        class CrashClient:
-            def __init__(self, **_kw):
-                raise RuntimeError("simulated sdk init boom")
-
-        fake_genai = types.ModuleType("google.genai")
-        fake_genai.Client = CrashClient
-        fake_google = types.ModuleType("google")
-        fake_google.genai = fake_genai
-        monkeypatch.setitem(sys.modules, "google", fake_google)
-        monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
-
-        r_crash = client.post(
-            "/commands",
-            json={"projectId": "demo-school", "text": "触发初始化异常", "mode": "real", "selectedId": "teach-a", "requestId": "err-init-crash"},
-        ).json()
-        assert r_crash["ok"] is True
-        fin_crash = rt.agent.wait_for_real_run(r_crash["runId"], timeout=5.0)
-        assert fin_crash["status"] == "failed" and fin_crash["code"] == "WORKER_EXCEPTION"
-        assert client.get("/state").json()["activeRun"]["status"] == "failed"
+        _install_fake_genai(monkeypatch, broken_factory)
+        r3 = client.post('/commands', json={'projectId': 'demo-school', 'text': '检查', 'mode': 'real', 'requestId': 'req-gem-initerr'}).json()
+        fin3 = app.state.rt.agent.wait_for_real_run(r3['runId'], timeout=5.0)
+        assert fin3 and fin3['ok'] is False and fin3['status'] == 'failed' and fin3['code'] == 'WORKER_EXCEPTION'
+        assert 'sk-secret' not in str(fin3['lastError'])

@@ -288,6 +288,7 @@ def test_m2_negative_cases_and_race_condition(tmp_path: Path):
 
 
 def test_m0_api_modes_and_security_boundaries(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("WORLDFORGE_DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("WORLDFORGE_GEMINI_API_KEY", raising=False)
     app = create_app(data_dir=tmp_path)
     with TestClient(app) as client:

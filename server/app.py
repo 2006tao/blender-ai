@@ -187,6 +187,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         snap["activeRunUsage"] = (
             rt.agent.get_usage(projectId, run_id=active_run["id"])["summary"] if active_run else None
         )
+        snap["lastRealResult"] = rt.agent.get_real_run_result(active_run["id"]) if active_run else None
         return snap
 
     @app.post("/commands")

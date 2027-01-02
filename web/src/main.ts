@@ -902,9 +902,15 @@ class WorkbenchApp {
         showRunControls
           ? `
         <span class="topbar-group">
-          <button id="btn-pause" ${activeRun.paused ? 'disabled' : ''}>暂停</button>
-          <button id="btn-resume" ${!activeRun.paused && activeRun.status !== 'interrupted' ? 'disabled' : ''}>继续</button>
-          <button id="btn-cancel" class="danger">停止</button>
+          ${
+            activeRun.status === 'interrupted' && activeRun.mode === 'real'
+              ? `<button id="btn-dismiss-run" class="danger">结束中断任务</button>`
+              : `
+            <button id="btn-pause" ${activeRun.paused ? 'disabled' : ''}>暂停</button>
+            <button id="btn-resume" ${!activeRun.paused && activeRun.status !== 'interrupted' ? 'disabled' : ''}>继续</button>
+            <button id="btn-cancel" class="danger">停止</button>
+          `
+          }
         </span>
       `
           : ''
@@ -985,6 +991,12 @@ class WorkbenchApp {
     el.querySelector('#btn-cancel')?.addEventListener('click', async () => {
       if (activeRun) {
         await api.controlRun(activeRun.id, 'cancel', this.projectId);
+        await this.refreshFullState();
+      }
+    });
+    el.querySelector('#btn-dismiss-run')?.addEventListener('click', async () => {
+      if (activeRun) {
+        await api.controlRun(activeRun.id, 'dismiss', this.projectId);
         await this.refreshFullState();
       }
     });
@@ -1143,7 +1155,7 @@ class WorkbenchApp {
       if (this.projectId === 'blank-school' && !anyBuilt) {
         hint = '当前没有校园底图。可切换至示例校园体验。';
       } else if (!anyBuilt) {
-        hint = '点击「按布局建校」，生成教学楼和图书馆。';
+        hint = '点击「开始建造示例校园」，生成教学楼和图书馆。';
       } else if (sel && sel.kind === 'building' && sel.built && this.moveGizmo) {
         hint = `拖动红/蓝轴移动${sel.name}，松开后提交。`;
       } else if (sel && sel.kind === 'building' && sel.built) {
@@ -1342,9 +1354,15 @@ class WorkbenchApp {
     const obj = this.getSelectedObject();
     const allFacts = this.state?.facts || [];
     const usage = this.state?.usageSummary;
+    const runUsage = this.state?.activeRunUsage;
     const ctx = this.contextPreview;
     const lastSent = this.state?.lastSentContext;
     const modelCfg = this.state?.modelConfig;
+    const fmtTok = (v: number | null | undefined) => (v == null ? '未采集' : String(v));
+    const fmtUsageLine = (u: typeof usage | null | undefined) =>
+      u?.hasRealMetrics
+        ? `${fmtTok(u.realTotalTokens)}（入 ${fmtTok(u.realInputTokens)} / 出 ${fmtTok(u.realOutputTokens)}）`
+        : '未采集';
     const canOfferExternalImg =
       this.state?.project?.provenance === 'synthetic' &&
       modelCfg?.visionSupported !== false &&
@@ -1548,11 +1566,14 @@ class WorkbenchApp {
           }
           <div class="sec-title" style="margin-top:6px;">运行与实际请求</div>
           <div class="kv-grid" style="margin-bottom:8px;">
+            <span class="k">当前阶段</span><span class="v">${esc(this.state?.runStage?.label || '就绪')}</span>
             <span class="k">渲染帧率</span><span class="v" id="hud-fps">${this.fps > 0 ? `${this.fps} FPS` : '按需渲染（空闲）'}</span>
             <span class="k">事件流</span><span class="v">${this.sseConnected ? '已连接' : '断线重连中'}</span>
             <span class="k">模型配置</span><span class="v">${esc(modelDiagText)}</span>
-            <span class="k">已发请求</span><span class="v">${usage?.requestCount ?? 0} 次</span>
-            <span class="k">真实 Token</span><span class="v">${usage?.hasRealMetrics ? `${usage.realTotalTokens}（入 ${usage.realInputTokens} / 出 ${usage.realOutputTokens}）` : '未采集（本地回放）'}</span>
+            <span class="k">本轮真实用量</span><span class="v">${esc(fmtUsageLine(runUsage))}</span>
+            <span class="k">模型等待耗时</span><span class="v">${runUsage?.modelWaitMsTotal != null ? `${Math.round(runUsage.modelWaitMsTotal)} ms` : '未采集'}</span>
+            <span class="k">项目累计请求</span><span class="v">${usage?.requestCount ?? 0} 次（真实 Token：${esc(fmtUsageLine(usage))}）</span>
+            <span class="k">上次实际发送</span><span class="v">${lastSent?.isActualSent ? `${lastSent.promptBytes} B（${esc(lastSent.sentProvider || lastSent.sentMode)}）` : '尚未发送'}</span>
             <span class="k">上次外传图</span><span class="v">${lastSent?.externalImageBytesAttached ? `${lastSent.imagePixels} px` : '0 px（未外传）'}</span>
           </div>
 
@@ -1764,9 +1785,10 @@ class WorkbenchApp {
     if (this.historyRevision !== null) {
       qaSlot.innerHTML = `<span class="tag-warn">历史只读模式（返回实时后可继续操作）</span>`;
     } else {
+      const anyBuilt = (this.state?.objects || []).some((o) => o.built);
       qaSlot.innerHTML = `
         <span class="qa-label">本地回放</span>
-        <button id="qa-build" class="sm">按布局建校</button>
+        <button id="qa-build" class="${!anyBuilt && this.projectId === 'demo-school' ? 'primary sm' : 'sm'}">${!anyBuilt ? '开始建造示例校园' : '按布局建校'}</button>
         <button id="qa-intervene" class="sm">东移并开放北廊</button>
         <button id="qa-refine" class="sm">修改南窗</button>
         <button id="qa-resume" class="sm">核对记录</button>

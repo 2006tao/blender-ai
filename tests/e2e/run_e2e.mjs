@@ -120,14 +120,24 @@ async function run() {
     assert.equal(initialState.headRevision, 0);
     assert.equal(initialState.objects.every((o) => !o.built), true);
 
-    // Verify Iteration 4 default layout: timeline, tasks, diagnostics collapsed; generous net canvas
+    // Verify Iteration 4 default layout: timeline, tasks, diagnostics collapsed; generous net canvas (>=55% of 1440x900)
+    // AND verify BOTH teach-a and lib-b are inside the default initial camera frame BEFORE any setCamera()!
     const desktopInitialCheck = await page.evaluate(() => {
       const canvas = document.querySelector('#scene-canvas');
       const rect = canvas.getBoundingClientRect();
       const topbar = document.querySelector('#topbar');
+      const taPt = window.__worldforge.projectObjectScreenPoint('teach-a');
+      const lbPt = window.__worldforge.projectObjectScreenPoint('lib-b');
+      const inside = (pt) =>
+        Boolean(pt) && pt.x >= rect.left + 20 && pt.x <= rect.right - 20 && pt.y >= rect.top + 20 && pt.y <= rect.bottom - 20;
+      const areaPct = Math.round(((rect.width * rect.height) / (window.innerWidth * window.innerHeight)) * 1000) / 10;
       return {
         canvasW: Math.round(rect.width),
         canvasH: Math.round(rect.height),
+        canvasAreaPct: areaPct,
+        defaultSelectedId: window.__worldforge.getSelectedId(),
+        teachAInDefaultFrame: inside(taPt),
+        libBInDefaultFrame: inside(lbPt),
         timelineCollapsed: !document.querySelector('#timeline-drawer'),
         tasksCollapsed: !document.querySelector('#task-fold-body'),
         diagCollapsed: !document.querySelector('#fold-diag')?.hasAttribute('open'),
@@ -135,6 +145,10 @@ async function run() {
         gizmoDisabledOnUnbuilt: Boolean(document.querySelector('#btn-move-gizmo')?.disabled),
       };
     });
+    assert.equal(desktopInitialCheck.defaultSelectedId, 'teach-a', 'Default selection must be teach-a, not lib-b');
+    assert.equal(desktopInitialCheck.teachAInDefaultFrame, true, 'Default camera must frame teach-a without cropping');
+    assert.equal(desktopInitialCheck.libBInDefaultFrame, true, 'Default camera must frame lib-b without cropping');
+    assert.ok(desktopInitialCheck.canvasAreaPct >= 55, `Expected canvas area >= 55%, got ${desktopInitialCheck.canvasAreaPct}%`);
     assert.equal(desktopInitialCheck.timelineCollapsed, true, 'Timeline must be collapsed by default');
     assert.equal(desktopInitialCheck.tasksCollapsed, true, 'Task details must be collapsed by default');
     assert.equal(desktopInitialCheck.diagCollapsed, true, 'Diagnostics must be collapsed by default');
@@ -143,10 +157,6 @@ async function run() {
     assert.equal(desktopInitialCheck.gizmoDisabledOnUnbuilt, true, 'Move gizmo must be disabled before building is built');
     report.uxMetrics.desktopInitial = desktopInitialCheck;
 
-    // Lock showcase camera framing both teach-a and lib-b
-    await page.evaluate(() => {
-      window.__worldforge.setCamera([14, 28, 56], [16, 6, -12]);
-    });
     const lockedCamera = await page.evaluate(() => window.__worldforge.getCamera());
 
     const s0 = path.join(DEMO_DIR, '00_initial_layout.png');
@@ -314,10 +324,47 @@ async function run() {
     const libAssetBeforeRefine = libObj.assetKey;
 
     // Verify Library inspector hides corridor lock when library has no corridor config
+    // AND moving selected lib-b moves ONLY lib-b (teach-a unchanged!), then undo restores lib-b cleanly!
     await page.click('[data-select-id="lib-b"]');
     await page.waitForTimeout(100);
     const libHasCorridorBtn = await page.evaluate(() => Boolean(document.querySelector('#btn-confirm-corridor')));
     assert.equal(libHasCorridorBtn, false, 'Library without corridors must not show corridor lock button');
+    const taPosBeforeLibMove = await page.evaluate(() => window.__worldforge.getState().objects.find((o) => o.id === 'teach-a').state.position);
+    await page.click('#btn-move-e3');
+    await waitUntil(page, () => {
+      const lb = window.__worldforge.getState()?.objects.find((o) => o.id === 'lib-b');
+      return lb && lb.state.position[0] === 49 && window.__worldforge.getDrawnRevision() === window.__worldforge.getState().headRevision;
+    });
+    const taPosAfterLibMove = await page.evaluate(() => window.__worldforge.getState().objects.find((o) => o.id === 'teach-a').state.position);
+    assert.deepEqual(taPosAfterLibMove, taPosBeforeLibMove, 'Moving selected lib-b must leave teach-a completely unchanged');
+    // Undo lib-b move so lib-b returns to [46,12,0] (wait until debounced revisions sync contains the change)
+    await waitUntil(page, () =>
+      Boolean(
+        window.__worldforge
+          .getState()
+          ?.revisions?.flatMap((r) => r.changes)
+          .find((c) => c.objectId === 'lib-b' && c.op === 'move' && !c.undoneByChangeId)
+      )
+    );
+    const libMoveCid = await page.evaluate(() =>
+      window.__worldforge
+        .getState()
+        .revisions.flatMap((r) => r.changes)
+        .find((c) => c.objectId === 'lib-b' && c.op === 'move' && !c.undoneByChangeId)?.id
+    );
+    assert.ok(libMoveCid, 'Expected lib-b move change id');
+    await page.evaluate(async (cid) => {
+      await fetch(`/changes/${encodeURIComponent(cid)}/undo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: 'demo-school', force: false }),
+      });
+    }, libMoveCid);
+    await waitUntil(page, () => {
+      const lb = window.__worldforge.getState()?.objects.find((o) => o.id === 'lib-b');
+      return lb && lb.state.position[0] === 46 && window.__worldforge.getDrawnRevision() === window.__worldforge.getState().headRevision;
+    });
+    report.milestones.WP1_target_binding = { passed: true, libBMovedIndependently: true, teachAUnchanged: true };
     await page.click('[data-select-id="teach-a"]');
     await page.waitForTimeout(100);
 
@@ -564,7 +611,20 @@ async function run() {
     };
     report.milestones.M2 = { passed: true, partialUndoVerified: true, historyCameraUnchanged: true, reconnectNoDup: true };
 
-    // --- Narrow Viewport 768x700 UX verification ---
+    // --- Responsive Viewport 1024x768 & 768x700 UX verification ---
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForTimeout(200);
+    const check1024 = await page.evaluate(() => {
+      const topbar = document.querySelector('#topbar');
+      return {
+        docOverflowX: document.documentElement.scrollWidth - window.innerWidth,
+        topbarOverflowX: topbar.scrollWidth - topbar.clientWidth,
+      };
+    });
+    assert.ok(check1024.docOverflowX <= 0, `1024x768 must not overflow horizontally (${check1024.docOverflowX})`);
+    assert.ok(check1024.topbarOverflowX <= 2, `1024x768 topbar must not overflow (${check1024.topbarOverflowX})`);
+    report.uxMetrics.viewport1024 = check1024;
+
     await page.setViewportSize({ width: 768, height: 700 });
     await page.waitForTimeout(250);
     await page.evaluate(() => {

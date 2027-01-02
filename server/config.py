@@ -49,6 +49,13 @@ def detect_blender() -> str | None:
     explicit = os.environ.get("WORLDFORGE_BLENDER_PATH", "").strip()
     if explicit and Path(explicit).is_file():
         return explicit
+    if os.name == "nt":
+        for candidate in (
+            PROJECT_ROOT / ".runtime" / "blender" / "blender.exe",
+            Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / "Blender 4.5" / "blender.exe",
+        ):
+            if candidate.is_file():
+                return str(candidate)
     default_local = Path("/home/tmz/.local/blender/blender")
     if default_local.is_file():
         return str(default_local)

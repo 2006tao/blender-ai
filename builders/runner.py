@@ -153,6 +153,9 @@ def export_building_glb(
             env=sanitize_subprocess_env(),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             timeout=timeout,
             check=False,
         )

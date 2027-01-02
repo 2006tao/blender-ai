@@ -9,10 +9,35 @@ blender-ai v0.1 是一个本地优先的三维建筑/校园创作工作台，聚
 
 ## 一、环境要求
 
-- Linux / macOS（本机实测 Ubuntu Linux + Python 3.12.14 + Node v22.24.0 + Blender 4.5.18 LTS + Google Chrome）
-- Blender 路径优先读取环境变量 `WORLDFORGE_BLENDER_PATH`，其次检查 `/home/tmz/.local/blender/blender`，再次查找 `PATH` 中的 `blender`。
+- Windows x64 / Linux / macOS。建议 Python 3.12、Node.js 22 或 24（含 npm）、Blender 4.5 LTS。浏览器端到端测试需要 Google Chrome。
+- 可用 `WORLDFORGE_BLENDER_PATH` 指定 Blender 可执行文件的完整路径。Windows 自动查找项目内的便携版、默认安装目录及 PATH。
 
-## 二、四条核心命令
+## 二、安装和启动
+
+### Windows x64
+
+安装 Python 3.12 和 Node.js 后，在仓库根目录打开 PowerShell。首次安装需要联网，建议使用较短的本地路径。
+
+```powershell
+.\windows.cmd install --download-blender
+.\windows.cmd start
+```
+
+已有 Blender 4.5 时可直接执行 `.\windows.cmd install`。如未检测到 Blender，`--download-blender` 会从 Blender 官网下载 4.5.18 LTS Windows x64 便携版（约 398 MB），核对 SHA-256 后解压到 `.runtime\blender`。中断后重跑安装命令可续传。Python 依赖安装到 `.venv`，前端按锁文件安装并构建。
+
+以后可双击 `windows.cmd`，启动后会打开 [本地工作台](http://127.0.0.1:8765)。保持窗口开启。默认仅监听本机，使用离线回放。可在项目根目录的 `.env` 中设置 `WORLDFORGE_BLENDER_PATH`、`WORLDFORGE_PORT` 等，格式见 `.env.example`。
+
+```powershell
+.\windows.cmd start --no-browser   # 只启动服务
+.\windows.cmd stop                 # 从另一个终端停止本项目启动的服务
+.\windows.cmd test --skip-xiangyang # 自带示例的 Python 和 Chrome 测试（M0–M4）
+.\windows.cmd test                 # 含 M5，需要配置襄阳四中参考工程
+.\windows.cmd reset                # 先停止服务，确认后重置示例并清理临时观测
+```
+
+如 Chrome 安装在其他目录，设置 `$env:WORLDFORGE_CHROME` 指向 `chrome.exe`。M5 还需将 `WORLDFORGE_XIANGYANG_DIR` 指向独立的襄阳四中 Git 工程（含 `data/osmData.json` 和 `export/campus_normal.glb`）。这些数据没有随仓库发布。
+
+### Linux / macOS
 
 在工程根目录执行：
 
@@ -30,7 +55,7 @@ bash scripts/test.sh
 bash scripts/reset.sh
 ```
 
-> 隔离测试目录：运行 pytest 时默认隔离使用 `WORLDFORGE_DATA_DIR=.supervision/iteration2/devdata`，Chrome E2E 使用端口 `8766` 与独立 `data/e2e_run`，不会触碰运行中的 `8765` 或生产 `data/worldforge.db`。
+> pytest 默认使用隔离目录（Windows 为 `.runtime/pytest-data`，Linux / macOS 为 `.supervision/iteration2/devdata`）。Chrome E2E 使用端口 `8766` 和独立的 `data/e2e_run-*` 临时目录。
 
 ## 三、快速上手
 

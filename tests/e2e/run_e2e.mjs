@@ -3,12 +3,15 @@
  * Drives the exact user entry point (http://127.0.0.1:<port>) with real FastAPI + real Blender 4.5 + real Three.js WebGL.
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const WINDOWS = process.platform === 'win32';
 const PORT = Number(process.env.WORLDFORGE_E2E_PORT || 8766);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const EVIDENCE_DIR = path.join(ROOT, 'evidence');
@@ -38,18 +41,36 @@ async function waitForHealth(timeoutMs = 20000) {
   throw new Error(`Server did not become healthy at ${BASE_URL}`);
 }
 
+async function stopServer(proc, dataDir) {
+  if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+    const exited = once(proc, 'exit');
+    // On Windows the venv launcher starts the interpreter as a child.
+    if (WINDOWS) {
+      const result = spawnSync('taskkill.exe', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true });
+      if (result.status !== 0 && proc.exitCode === null) proc.kill();
+    } else {
+      proc.kill('SIGTERM');
+    }
+    await exited;
+  }
+  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+}
+
 async function startServer() {
-  const dataDir = path.join(ROOT, 'data', 'e2e_run');
-  fs.rmSync(dataDir, { recursive: true, force: true });
-  fs.mkdirSync(dataDir, { recursive: true });
+  const python = path.join(ROOT, WINDOWS ? '.venv/Scripts/python.exe' : '.venv/bin/python');
+  if (!fs.existsSync(python)) throw new Error('Install the project virtual environment first.');
+  const existing = await fetch(BASE_URL + '/health').catch(() => null);
+  if (existing) throw new Error(`E2E port already in use: ${PORT}`);
+  fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
+  const dataDir = fs.mkdtempSync(path.join(ROOT, 'data', 'e2e_run-'));
 
   const proc = spawn(
-    path.join(ROOT, '.venv/bin/uvicorn'),
-    ['server.app:app', '--host', '127.0.0.1', '--port', String(PORT)],
+    python,
+    ['-m', 'uvicorn', 'server.app:app', '--host', '127.0.0.1', '--port', String(PORT)],
     {
       cwd: ROOT,
       env: { ...process.env, WORLDFORGE_DATA_DIR: dataDir },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'ignore', 'pipe'],
     }
   );
   let stderrBuf = '';
@@ -60,7 +81,7 @@ async function startServer() {
     const health = await waitForHealth();
     return { proc, health, dataDir };
   } catch (err) {
-    proc.kill('SIGTERM');
+    await stopServer(proc, dataDir);
     throw new Error(`${err.message}\nServer stderr:\n${stderrBuf}`);
   }
 }
@@ -700,64 +721,68 @@ async function run() {
     report.milestones.UX_narrow_768x700 = { passed: true, ...narrowCheck, ...narrowTimelineCheck };
 
     // --- M5: Xiangyang No. 4 Read-Only Campus Compatibility (768x700 + 1440x900) ---
-    await page.evaluate(() => window.__worldforge.switchToXiangyang());
-    await waitUntil(page, () => {
-      const idx = window.__worldforge.getXiangyangIndex();
-      return idx && idx.available && idx.totalCampusBuildings === 46;
-    }, undefined, 45000);
-    await page.waitForTimeout(1500);
+    if (process.argv.includes('--skip-xiangyang')) {
+      report.milestones.M5_xiangyang = { skipped: true };
+    } else {
+      await page.evaluate(() => window.__worldforge.switchToXiangyang());
+      await waitUntil(page, () => {
+        const idx = window.__worldforge.getXiangyangIndex();
+        return idx && idx.available && idx.totalCampusBuildings === 46;
+      }, undefined, 45000);
+      await page.waitForTimeout(1500);
 
-    // Verify zero edit entry points in Xiangyang read-only view
-    const xyGuards = await page.evaluate(() => ({
-      cmdVisible: getComputedStyle(document.querySelector('#command-bar-persistent')).display !== 'none',
-      hasSendBtnInView: getComputedStyle(document.querySelector('#command-bar-persistent')).display !== 'none',
-      hasMoveGizmo: Boolean(document.querySelector('#btn-move-gizmo')),
-    }));
-    assert.equal(xyGuards.cmdVisible, false, 'Xiangyang read-only must hide command bar');
-    assert.equal(xyGuards.hasMoveGizmo, false, 'Xiangyang read-only must hide move gizmo');
+      // Verify zero edit entry points in Xiangyang read-only view
+      const xyGuards = await page.evaluate(() => ({
+        cmdVisible: getComputedStyle(document.querySelector('#command-bar-persistent')).display !== 'none',
+        hasSendBtnInView: getComputedStyle(document.querySelector('#command-bar-persistent')).display !== 'none',
+        hasMoveGizmo: Boolean(document.querySelector('#btn-move-gizmo')),
+      }));
+      assert.equal(xyGuards.cmdVisible, false, 'Xiangyang read-only must hide command bar');
+      assert.equal(xyGuards.hasMoveGizmo, false, 'Xiangyang read-only must hide move gizmo');
 
-    // Select Mingde Building (A5) = 1124148387 on 768x700 and open right drawer for narrow QA
-    await page.evaluate(() => window.__worldforge.focusXiangyangBuilding('1124148387'));
-    await waitUntil(page, () => window.__worldforge.getXiangyangSelected()?.building?.id === '1124148387');
-    await page.click('#btn-drawer-right');
-    await page.waitForTimeout(300);
-    const uxN4 = path.join(UX_DIR, 'narrow_04_xiangyang_readonly.png');
-    await page.screenshot({ path: uxN4 });
-    report.screenshots.push(path.relative(ROOT, uxN4));
-    await page.keyboard.press('Escape');
+      // Select Mingde Building (A5) = 1124148387 on 768x700 and open right drawer for narrow QA
+      await page.evaluate(() => window.__worldforge.focusXiangyangBuilding('1124148387'));
+      await waitUntil(page, () => window.__worldforge.getXiangyangSelected()?.building?.id === '1124148387');
+      await page.click('#btn-drawer-right');
+      await page.waitForTimeout(300);
+      const uxN4 = path.join(UX_DIR, 'narrow_04_xiangyang_readonly.png');
+      await page.screenshot({ path: uxN4 });
+      report.screenshots.push(path.relative(ROOT, uxN4));
+      await page.keyboard.press('Escape');
 
-    // Restore 1440x900 for M5 desktop screenshots (A5 + A4)
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.waitForTimeout(400);
-    const a5Sel = await page.evaluate(() => window.__worldforge.getXiangyangSelected());
-    assert.equal(a5Sel.building.name, '明德楼（A5）');
-    assert.equal(a5Sel.building.levels, 5);
-    const s6 = path.join(DEMO_DIR, '06_xiangyang_a5_mingde.png');
-    await page.screenshot({ path: s6 });
-    report.screenshots.push(path.relative(ROOT, s6));
+      // Restore 1440x900 for M5 desktop screenshots (A5 + A4)
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForTimeout(400);
+      const a5Sel = await page.evaluate(() => window.__worldforge.getXiangyangSelected());
+      assert.equal(a5Sel.building.name, '明德楼（A5）');
+      assert.equal(a5Sel.building.levels, 5);
+      const s6 = path.join(DEMO_DIR, '06_xiangyang_a5_mingde.png');
+      await page.screenshot({ path: s6 });
+      report.screenshots.push(path.relative(ROOT, s6));
 
-    // Select Zhimei Building (A4) = 789741119
-    await page.evaluate(() => window.__worldforge.focusXiangyangBuilding('789741119'));
-    await waitUntil(page, () => window.__worldforge.getXiangyangSelected()?.building?.id === '789741119');
-    await page.waitForTimeout(400);
-    const a4Sel = await page.evaluate(() => window.__worldforge.getXiangyangSelected());
-    assert.equal(a4Sel.building.name, '至美楼（A4）');
-    assert.equal(a4Sel.building.levels, 5);
-    const s7 = path.join(DEMO_DIR, '07_xiangyang_a4_zhimei.png');
-    await page.screenshot({ path: s7 });
-    report.screenshots.push(path.relative(ROOT, s7));
+      // Select Zhimei Building (A4) = 789741119
+      await page.evaluate(() => window.__worldforge.focusXiangyangBuilding('789741119'));
+      await waitUntil(page, () => window.__worldforge.getXiangyangSelected()?.building?.id === '789741119');
+      await page.waitForTimeout(400);
+      const a4Sel = await page.evaluate(() => window.__worldforge.getXiangyangSelected());
+      assert.equal(a4Sel.building.name, '至美楼（A4）');
+      assert.equal(a4Sel.building.levels, 5);
+      const s7 = path.join(DEMO_DIR, '07_xiangyang_a4_zhimei.png');
+      await page.screenshot({ path: s7 });
+      report.screenshots.push(path.relative(ROOT, s7));
 
-    const xyIdx = await page.evaluate(() => window.__worldforge.getXiangyangIndex());
-    report.milestones.M5_xiangyang = {
-      passed: true,
-      commit: xyIdx.commit,
-      totalCampusBuildings: xyIdx.totalCampusBuildings,
-      mappedCount: xyIdx.mappedCount,
-      unmappedCount: xyIdx.unmappedCount,
-      ambiguousCount: xyIdx.ambiguousCount,
-      a5Matched: a5Sel.building.glbNodes,
-      a4Matched: a4Sel.building.glbNodes,
-    };
+      const xyIdx = await page.evaluate(() => window.__worldforge.getXiangyangIndex());
+      report.milestones.M5_xiangyang = {
+        passed: true,
+        commit: xyIdx.commit,
+        totalCampusBuildings: xyIdx.totalCampusBuildings,
+        mappedCount: xyIdx.mappedCount,
+        unmappedCount: xyIdx.unmappedCount,
+        ambiguousCount: xyIdx.ambiguousCount,
+        a5Matched: a5Sel.building.glbNodes,
+        a4Matched: a4Sel.building.glbNodes,
+      };
+    }
 
     // Export sanitized evidence/trace.jsonl from the live E2E server events
     const finalStateResp = await fetch(`${BASE_URL}/state?projectId=demo-school`).then((r) => r.json());
@@ -801,8 +826,7 @@ async function run() {
     console.log(JSON.stringify(report, null, 2));
   } finally {
     if (browser) await browser.close();
-    proc.kill('SIGTERM');
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    await stopServer(proc, dataDir);
   }
 }
 
